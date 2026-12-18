@@ -1,13 +1,13 @@
 import { CATEGORIES, daysUntil, hostOf, toCsv } from '../lib/extract.js';
 import { buildSections, badgeFor, summaryCounts } from '../lib/view.js';
-import { sheetIdFrom, HEADER } from '../lib/sheets.js';
+import { validateScriptUrl, HEADER } from '../lib/sheets.js';
 
 const $ = (sel) => document.querySelector(sel);
 const WA = 'https://web.whatsapp.com/*';
 
 const state = {
   items: {},
-  settings: { sheetId: '', tab: 'Sheet1', sync: false, includeSender: true, notify: true },
+  settings: { scriptUrl: '', secret: '', tab: 'Links', sync: false, includeSender: true, notify: true },
   filters: { cat: 'all', q: '' },
   lastSync: null,
 };
@@ -135,14 +135,15 @@ function render() {
 
 function renderSettings() {
   const s = state.settings;
-  $('#s-sheet').value = s.sheetId || '';
-  $('#s-tab').value = s.tab || 'Sheet1';
+  $('#s-url').value = s.scriptUrl || '';
+  $('#s-secret').value = s.secret || '';
+  $('#s-tab').value = s.tab || 'Links';
   $('#s-sync').checked = !!s.sync;
   $('#s-sender').checked = !!s.includeSender;
   $('#s-notify').checked = !!s.notify;
   const ls = state.lastSync;
   $('#s-sync-state').textContent = ls
-    ? `Last sync ${new Date(ls.at).toLocaleString()}: ${ls.appended} added, ${ls.skipped} already there.`
+    ? `Last sync ${new Date(ls.at).toLocaleString()}: ${ls.appended} added, ${ls.updated || 0} updated.`
     : 'Not synced yet.';
   chrome.permissions
     .contains({ origins: ['https://*/*', 'http://*/*'] })
@@ -233,30 +234,51 @@ $('#export').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
+const syncSummary = (r) =>
+  r.appended || r.updated ? `Sheet updated: ${r.appended} added, ${r.updated} updated.` : 'Sheet is already up to date.';
+
 $('#push').addEventListener('click', async () => {
-  if (!sheetIdFrom(state.settings.sheetId)) {
+  if (!validateScriptUrl(state.settings.scriptUrl) || !state.settings.secret) {
     $('#settings').open = true;
-    return setStatus('Add your Google Sheet link in Settings first.', true);
+    return setStatus('Add the Apps Script URL and secret in Settings first (see the README).', true);
   }
-  setStatus('Pushing to Google Sheets…');
+  setStatus('Sending to your Sheet…');
   const r = await msg({ type: 'sync-now' });
-  setStatus(r.ok ? (r.skipped ? 'Turn on “Sync new links” in Settings first.' : `Sheet updated: ${r.appended} added, ${r.skipped} already there.`) : `Sync failed: ${r.error}`, !r.ok);
+  setStatus(r.ok ? syncSummary(r) : `Sync failed: ${r.error}`, !r.ok);
 });
 
 // ---------- settings ----------
 
-$('#s-save').addEventListener('click', async () => {
-  const id = sheetIdFrom($('#s-sheet').value);
-  if ($('#s-sheet').value.trim() && !id) return setStatus('That doesn’t look like a Google Sheets link.', true);
-  const settings = {
-    sheetId: id,
-    tab: $('#s-tab').value.trim() || 'Sheet1',
-    sync: $('#s-sync').checked,
-    includeSender: $('#s-sender').checked,
-    notify: $('#s-notify').checked,
+function readSettingsForm() {
+  const url = $('#s-url').value.trim();
+  const clean = url ? validateScriptUrl(url) : '';
+  return {
+    error: url && !clean ? 'That is not an Apps Script web-app URL: it should start with https://script.google.com/macros/s/ and end in /exec.' : '',
+    settings: {
+      scriptUrl: clean || '',
+      secret: $('#s-secret').value,
+      tab: $('#s-tab').value.trim() || 'Links',
+      sync: $('#s-sync').checked,
+      includeSender: $('#s-sender').checked,
+      notify: $('#s-notify').checked,
+    },
   };
+}
+
+$('#s-save').addEventListener('click', async () => {
+  const { error, settings } = readSettingsForm();
+  if (error) return setStatus(error, true);
   await chrome.storage.local.set({ settings });
   setStatus('Settings saved.');
+});
+
+$('#s-test').addEventListener('click', async () => {
+  const { error, settings } = readSettingsForm();
+  if (error) return setStatus(error, true);
+  await chrome.storage.local.set({ settings });
+  setStatus('Testing…');
+  const r = await msg({ type: 'test-sync' });
+  setStatus(r.ok ? 'Connected. The script accepted the secret and the Sheet is ready.' : `Test failed: ${r.error}`, !r.ok);
 });
 
 $('#s-perm').addEventListener('click', async () => {
@@ -268,7 +290,7 @@ $('#s-recheck').addEventListener('click', () => msg({ type: 'recheck-all-needing
 $('#s-resync').addEventListener('click', async () => {
   setStatus('Re-pushing…');
   const r = await msg({ type: 'resync-all' });
-  setStatus(r.ok ? `Done: ${r.appended ?? 0} added, ${r.skipped ?? 0} already in the sheet.` : `Sync failed: ${r.error}`, !r.ok);
+  setStatus(r.ok ? syncSummary(r) : `Sync failed: ${r.error}`, !r.ok);
 });
 $('#s-clear').addEventListener('click', async () => {
   if (confirm('Delete every collected link from this browser? The Google Sheet is not touched.')) {

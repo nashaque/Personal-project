@@ -1,7 +1,7 @@
-// Google Sheets sync. Uses chrome.identity (OAuth client configured in manifest.json).
-// Values are written RAW, never USER_ENTERED, so a page title like "=IMPORTXML(...)" cannot run as a formula.
+// Google Sheet sync via the user's own Apps Script web app (see apps-script/Code.gs).
+// No Google sign-in or Cloud project: the extension POSTs rows plus a shared secret to the URL
+// the user pasted in Settings.
 
-const API = 'https://sheets.googleapis.com/v4/spreadsheets';
 export const HEADER = [
   'Deadline',
   'Days left',
@@ -16,67 +16,67 @@ export const HEADER = [
   'Deadline source',
 ];
 
-export function sheetIdFrom(input) {
-  const s = String(input || '').trim();
-  const m = /\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/.exec(s);
-  if (m) return m[1];
-  return /^[a-zA-Z0-9_-]{20,}$/.test(s) ? s : '';
-}
-
-export function getToken(interactive) {
-  return new Promise((resolve, reject) => {
-    chrome.identity.getAuthToken({ interactive }, (res) => {
-      const err = chrome.runtime.lastError;
-      if (err) return reject(new Error(err.message));
-      // Newer Chrome returns { token }, older returns the string.
-      const token = typeof res === 'string' ? res : res && res.token;
-      token ? resolve(token) : reject(new Error('No token returned'));
-    });
-  });
-}
-
-async function call(token, url, init = {}) {
-  const res = await fetch(url, {
-    ...init,
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers || {}) },
-  });
-  if (!res.ok) {
-    let detail = '';
-    try {
-      detail = (await res.json()).error?.message || '';
-    } catch {
-      /* not json */
-    }
-    const e = new Error(`Sheets API ${res.status}${detail ? ': ' + detail : ''}`);
-    e.status = res.status;
-    throw e;
-  }
-  return res.json();
-}
-
-const range = (tab, a1) => encodeURIComponent(`'${tab.replace(/'/g, "''")}'!${a1}`);
+const ID = '[A-Za-z0-9_-]{10,}';
+const PATHS = [
+  new RegExp(`^/macros/s/${ID}/exec$`),
+  // Google Workspace deployments: /a/macros/<domain>/s/<id>/exec
+  new RegExp(`^/a/macros/[A-Za-z0-9.-]+/s/${ID}/exec$`),
+];
 
 /**
- * Append rows (arrays matching HEADER) that are not already in the sheet (matched on the Link column).
- * Returns { appended, skipped }.
+ * Returns the cleaned URL if (and only if) it is an Apps Script web-app address, else null.
+ * Strict on purpose: the secret is sent here, so it must never go to some other host.
  */
-export async function appendRows({ token, sheetId, tab, rows }) {
-  const base = `${API}/${sheetId}/values`;
-  const head = await call(token, `${base}/${range(tab, 'A1:K1')}`);
-  if (!head.values || !head.values.length) {
-    await call(token, `${base}/${range(tab, 'A1:K1')}?valueInputOption=RAW`, {
-      method: 'PUT',
-      body: JSON.stringify({ values: [HEADER] }),
-    });
+export function validateScriptUrl(input) {
+  let u;
+  try {
+    u = new URL(String(input || '').trim());
+  } catch {
+    return null;
   }
-  const col = await call(token, `${base}/${range(tab, 'C:C')}`);
-  const existing = new Set((col.values || []).map((r) => r[0]));
-  const fresh = rows.filter((r) => !existing.has(r[2]));
-  if (fresh.length) {
-    await call(token, `${base}/${range(tab, 'A1')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, {
+  if (u.protocol !== 'https:' || u.hostname !== 'script.google.com' || u.port) return null;
+  if (u.username || u.password || u.search || u.hash) return null;
+  return PATHS.some((re) => re.test(u.pathname)) ? u.origin + u.pathname : null;
+}
+
+function scrub(text, secret) {
+  return secret ? String(text).split(secret).join('***') : String(text);
+}
+
+/**
+ * POST rows to the web app. Resolves { appended, updated, skipped }; rejects with a readable message
+ * (never containing the secret). `rows: []` is a connection test.
+ */
+export async function postRows({ url, secret, tab = 'Links', rows }, fetchImpl = globalThis.fetch) {
+  const clean = validateScriptUrl(url);
+  if (!clean) throw new Error('That is not an Apps Script web-app URL (it should start with https://script.google.com/macros/s/ and end in /exec).');
+  if (!secret) throw new Error('Add the secret you set in the script.');
+
+  let res;
+  try {
+    res = await fetchImpl(clean, {
       method: 'POST',
-      body: JSON.stringify({ values: fresh }),
+      redirect: 'follow', // Apps Script answers via a redirect to script.googleusercontent.com
+      credentials: 'omit',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids a CORS preflight
+      body: JSON.stringify({ secret, tab, rows }),
     });
+  } catch {
+    throw new Error('Could not reach Google. Check your connection.');
   }
-  return { appended: fresh.length, skipped: rows.length - fresh.length };
+
+  const text = await res.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    if (/<html|<!doctype/i.test(text)) {
+      throw new Error(
+        'Google returned a web page instead of data. Re-deploy the script as a Web app with “Who has access” set to “Anyone”, and use the /exec URL.'
+      );
+    }
+    throw new Error(`Unexpected reply from the script (HTTP ${res.status}).`);
+  }
+  if (!data || data.ok !== true) throw new Error(scrub((data && data.error) || 'The script reported an error.', secret));
+  return { appended: data.appended || 0, updated: data.updated || 0, skipped: data.skipped || 0 };
 }

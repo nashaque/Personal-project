@@ -1,68 +1,89 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendRows, sheetIdFrom, HEADER } from '../lib/sheets.js';
+import { postRows, validateScriptUrl, HEADER } from '../lib/sheets.js';
 
-// A fake Sheets API that records every request.
-function fakeApi({ header = null, linkColumn = [] } = {}) {
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    calls.push({ method: init.method || 'GET', path: decodeURIComponent(u.pathname), query: u.searchParams, body: init.body ? JSON.parse(init.body) : null, auth: init.headers.Authorization });
-    const p = decodeURIComponent(u.pathname);
-    const json = (o) => ({ ok: true, status: 200, json: async () => o });
-    if (p.endsWith("!A1:K1") && !init.method) return json(header ? { values: [header] } : {});
-    if (p.endsWith("!A1:K1")) return json({});
-    if (p.endsWith('!C:C')) return json({ values: linkColumn.map((l) => [l]) });
-    if (p.includes(':append')) return json({});
-    throw new Error('unexpected ' + p);
+const GOOD = 'https://script.google.com/macros/s/AKfycbxAbCdEfGhIjKlMnOpQrStUvWxYz0123456789/exec';
+const row = (link) => ['2027-01-15', '', link, 'T', 'prize', 'G', 'Alice', '2026-12-18', '', 'S', 'src'];
+
+const reply = (body, status = 200) => async () => ({ ok: status < 400, status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+
+test('validateScriptUrl accepts real-shaped web-app URLs only', () => {
+  assert.equal(validateScriptUrl(GOOD), GOOD);
+  assert.equal(validateScriptUrl(`  ${GOOD}  `), GOOD, 'trims whitespace');
+  assert.equal(
+    validateScriptUrl('https://script.google.com/a/macros/example.org/s/AKfycbxAbCdEfGhIjKlMn/exec'),
+    'https://script.google.com/a/macros/example.org/s/AKfycbxAbCdEfGhIjKlMn/exec',
+    'Workspace form'
+  );
+  const bad = [
+    '',
+    null,
+    'not a url',
+    GOOD.replace('https', 'http'),
+    'https://script.google.com.evil.com/macros/s/AKfycbxAbCdEfGhIjKlMn/exec',
+    'https://evil.com/script.google.com/macros/s/AKfycbxAbCdEfGhIjKlMn/exec',
+    'https://script.google.com@evil.com/macros/s/AKfycbxAbCdEfGhIjKlMn/exec',
+    'https://user:pw@script.google.com/macros/s/AKfycbxAbCdEfGhIjKlMn/exec',
+    'https://script.google.com:8443/macros/s/AKfycbxAbCdEfGhIjKlMn/exec',
+    'https://script.google.com/macros/s/AKfycbxAbCdEfGhIjKlMn/dev',
+    'https://script.google.com/macros/s/AKfycbxAbCdEfGhIjKlMn/exec?x=1',
+    'https://script.google.com/macros/s/AKfycbxAbCdEfGhIjKlMn/exec#frag',
+    'https://script.google.com/macros/s/short/exec',
+    'https://docs.google.com/spreadsheets/d/AKfycbxAbCdEfGhIjKlMnOpQ/edit',
+    'javascript:alert(1)',
+  ];
+  for (const b of bad) assert.equal(validateScriptUrl(b), null, `should reject: ${b}`);
+});
+
+test('postRows sends secret, tab and rows as text/plain JSON and returns counts', async () => {
+  let seen;
+  const f = async (url, init) => {
+    seen = { url, init };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, appended: 2, updated: 1, skipped: 0 }) };
   };
-  return calls;
-}
-
-const row = (url) => ['2027-01-15', 28, url, 'T', 'prize', 'G', 'Alice', '2026-12-18', '', 'S', 'src'];
-
-test('sheetIdFrom accepts URLs and bare ids', () => {
-  const id = '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
-  assert.equal(sheetIdFrom(`https://docs.google.com/spreadsheets/d/${id}/edit#gid=0`), id);
-  assert.equal(sheetIdFrom(id), id);
-  assert.equal(sheetIdFrom('hello'), '');
-  assert.equal(sheetIdFrom(''), '');
+  const r = await postRows({ url: GOOD, secret: 'hunter2', tab: 'Links', rows: [row('https://a.org/1'), row('https://a.org/2')] }, f);
+  assert.deepEqual(r, { appended: 2, updated: 1, skipped: 0 });
+  assert.equal(seen.url, GOOD);
+  assert.equal(seen.init.method, 'POST');
+  assert.equal(seen.init.redirect, 'follow');
+  assert.equal(seen.init.credentials, 'omit');
+  assert.match(seen.init.headers['Content-Type'], /^text\/plain/, 'text/plain avoids a CORS preflight');
+  const body = JSON.parse(seen.init.body);
+  assert.equal(body.secret, 'hunter2');
+  assert.equal(body.tab, 'Links');
+  assert.equal(body.rows.length, 2);
+  assert.equal(body.rows[0].length, HEADER.length);
 });
 
-test('empty sheet: writes header first, then appends rows RAW', async () => {
-  const calls = fakeApi();
-  const r = await appendRows({ token: 'tok', sheetId: 'SID', tab: 'Sheet1', rows: [row('https://a.org/1'), row('https://a.org/2')] });
-  assert.deepEqual(r, { appended: 2, skipped: 0 });
-  const put = calls.find((c) => c.method === 'PUT');
-  assert.deepEqual(put.body.values, [HEADER]);
-  assert.equal(put.query.get('valueInputOption'), 'RAW');
-  const post = calls.find((c) => c.method === 'POST');
-  assert.equal(post.query.get('valueInputOption'), 'RAW', 'never USER_ENTERED: titles like =IMPORTXML() must stay text');
-  assert.equal(post.query.get('insertDataOption'), 'INSERT_ROWS');
-  assert.equal(post.body.values.length, 2);
-  assert.ok(calls.every((c) => c.auth === 'Bearer tok'));
+test('never contacts a non-Apps-Script URL, so the secret cannot leak to another host', async () => {
+  let called = false;
+  const f = async () => { called = true; return reply({ ok: true })(); };
+  await assert.rejects(postRows({ url: 'https://evil.com/exec', secret: 'hunter2', rows: [] }, f), /not an Apps Script/);
+  assert.equal(called, false);
 });
 
-test('existing header is not rewritten; links already in the sheet are skipped', async () => {
-  const calls = fakeApi({ header: HEADER, linkColumn: ['Link', 'https://a.org/1'] });
-  const r = await appendRows({ token: 't', sheetId: 'SID', tab: 'Sheet1', rows: [row('https://a.org/1'), row('https://a.org/2')] });
-  assert.deepEqual(r, { appended: 1, skipped: 1 });
-  assert.equal(calls.filter((c) => c.method === 'PUT').length, 0);
-  assert.deepEqual(calls.find((c) => c.method === 'POST').body.values.map((v) => v[2]), ['https://a.org/2']);
+test('requires a secret', async () => {
+  await assert.rejects(postRows({ url: GOOD, secret: '', rows: [] }, reply({ ok: true })), /secret/i);
 });
 
-test('nothing new -> no append request', async () => {
-  const calls = fakeApi({ header: HEADER, linkColumn: ['https://a.org/1'] });
-  const r = await appendRows({ token: 't', sheetId: 'SID', tab: 'Sheet1', rows: [row('https://a.org/1')] });
-  assert.deepEqual(r, { appended: 0, skipped: 1 });
-  assert.equal(calls.filter((c) => c.method === 'POST').length, 0);
+test('errors are readable: wrong secret, login page, garbage, offline', async () => {
+  await assert.rejects(postRows({ url: GOOD, secret: 'hunter2', rows: [] }, reply({ ok: false, error: 'Wrong secret' })), /^Error: Wrong secret$/);
+  await assert.rejects(
+    postRows({ url: GOOD, secret: 'hunter2', rows: [] }, reply('<!DOCTYPE html><html>Sign in</html>')),
+    /“Anyone”/
+  );
+  await assert.rejects(postRows({ url: GOOD, secret: 'hunter2', rows: [] }, reply('oops', 502)), /HTTP 502/);
+  await assert.rejects(
+    postRows({ url: GOOD, secret: 'hunter2', rows: [] }, async () => { throw new TypeError('fetch failed'); }),
+    /Could not reach Google/
+  );
 });
 
-test('tab names with quotes are escaped; API errors surface a readable message', async () => {
-  const calls = fakeApi({ header: HEADER });
-  await appendRows({ token: 't', sheetId: 'SID', tab: "Bob's links", rows: [row('https://a.org/9')] });
-  assert.ok(calls[0].path.includes("'Bob''s links'!A1:K1"));
-
-  globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: { message: 'The caller does not have permission' } }) });
-  await assert.rejects(appendRows({ token: 't', sheetId: 'SID', tab: 'Sheet1', rows: [] }), /403: The caller does not have permission/);
+test('the secret never appears in an error message, even if the script echoes it', async () => {
+  const f = reply({ ok: false, error: 'bad request body: {"secret":"hunter2"}' });
+  await assert.rejects(postRows({ url: GOOD, secret: 'hunter2', rows: [] }, f), (e) => {
+    assert.ok(!e.message.includes('hunter2'), e.message);
+    assert.match(e.message, /\*\*\*/);
+    return true;
+  });
 });

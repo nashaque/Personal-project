@@ -32,24 +32,28 @@
   <details id="settings">
     <summary>Settings</summary>
     <div class="settings-body">
-      <label>Google Sheet (URL or ID)
-        <input id="s-sheet" type="text" placeholder="https://docs.google.com/spreadsheets/d/…">
+      <label>Apps Script web-app URL
+        <input id="s-url" type="text" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Secret (the SECRET you set in the script)
+        <input id="s-secret" type="password" autocomplete="off">
       </label>
       <label>Tab name
-        <input id="s-tab" type="text" placeholder="Sheet1">
+        <input id="s-tab" type="text" placeholder="Links">
       </label>
-      <label class="check"><input id="s-sync" type="checkbox"> Sync new links to the Sheet automatically</label>
+      <label class="check"><input id="s-sync" type="checkbox"> Send new and changed links to the Sheet automatically (every 30 min)</label>
       <label class="check"><input id="s-sender" type="checkbox"> Include who shared each link</label>
       <label class="check"><input id="s-notify" type="checkbox"> Daily 9am notification for deadlines within 7 days</label>
       <div class="row">
         <button id="s-save" class="primary">Save</button>
+        <button id="s-test">Test connection</button>
         <button id="s-perm">Allow reading link pages</button>
       </div>
       <p id="s-perm-state" class="muted"></p>
       <p id="s-sync-state" class="muted"></p>
       <div class="row">
         <button id="s-recheck">Re-check items needing a look</button>
-        <button id="s-resync">Re-push everything</button>
+        <button id="s-resync">Re-send everything</button>
         <button id="s-clear" class="danger">Clear all data</button>
       </div>
     </div>

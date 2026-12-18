@@ -24,7 +24,6 @@ const inDays = (n) => {
   const mf = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
   // The real extension asks for this at runtime (Settings -> Allow reading link pages).
   mf.host_permissions.push('https://*/*', 'http://*/*');
-  delete mf.oauth2;
   fs.writeFileSync(path.join(ext, 'manifest.json'), JSON.stringify(mf, null, 2));
 
   const ctx = await chromium.launchPersistentContext(path.join(tmp, 'profile'), {
@@ -52,6 +51,20 @@ const inDays = (n) => {
       contentType: 'text/html',
       body: `<title>Page ${u.pathname}</title><p>A scholarship for students. Deadline: ${inDays(40)}.</p>`,
     });
+  });
+
+  // Mock of the user's Apps Script web app: records every POST, answers like Code.gs would.
+  const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxTestTestTestTestTest123456/exec';
+  const posts = [];
+  const known = new Set();
+  await ctx.route('https://script.google.com/**', (r) => {
+    const body = JSON.parse(r.request().postData() || '{}');
+    posts.push(body);
+    if (body.secret !== 'test-secret') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Wrong secret' }) });
+    let appended = 0;
+    let updated = 0;
+    for (const row of body.rows) (known.has(row[2]) ? updated++ : (known.add(row[2]), appended++));
+    return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, appended, updated, skipped: 0 }) });
   });
 
   let [sw] = ctx.serviceWorkers();
@@ -125,11 +138,67 @@ const inDays = (n) => {
   assert.equal(lines[0], 'Deadline,Days left,Link,Title,Category,Group,Shared by,Shared on,Needs check,Summary,Deadline source');
   assert.equal(lines.length, 35);
 
+  // ---- Google Sheet sync (Apps Script) ----
+  // Not configured yet: Push explains what to do instead of failing silently.
+  await panel.click('#push');
+  await panel.waitForFunction(() => /Add the Apps Script URL/.test(document.querySelector('#scan-status').textContent));
+  assert.equal(posts.length, 0, 'nothing is sent before it is configured');
+
+  // A wrong secret is reported clearly and nothing is marked as synced.
+  await panel.evaluate(() => { document.querySelector('#settings').open = true; }); // Push already opened it
+  await panel.fill('#s-url', SCRIPT_URL);
+  await panel.fill('#s-secret', 'wrong');
+  await panel.click('#s-test');
+  await panel.waitForFunction(() => /Test failed: Wrong secret/.test(document.querySelector('#scan-status').textContent));
+  await panel.click('#push');
+  await panel.waitForFunction(() => /Sync failed: Wrong secret/.test(document.querySelector('#scan-status').textContent));
+
+  // A look-alike host is refused in the form, and never contacted.
+  const before = posts.length;
+  await panel.fill('#s-url', 'https://script.google.com.evil.com/macros/s/AKfycbxTestTestTestTestTest123456/exec');
+  await panel.click('#s-save');
+  await panel.waitForFunction(() => /not an Apps Script web-app URL/.test(document.querySelector('#scan-status').textContent));
+  assert.equal(posts.length, before);
+
+  // Correct settings: test, then push everything.
+  await panel.fill('#s-url', SCRIPT_URL);
+  await panel.fill('#s-secret', 'test-secret');
+  await panel.click('#s-test');
+  await panel.waitForFunction(() => /^Connected/.test(document.querySelector('#scan-status').textContent));
+  assert.equal(posts[posts.length - 1].rows.length, 0, 'test connection sends no rows');
+
+  const start = posts.length;
+  await panel.click('#push');
+  await panel.waitForFunction(() => /^Sheet updated: 34 added, 0 updated/.test(document.querySelector('#scan-status').textContent));
+  assert.equal(posts.length - start, 1, 'all 34 links fit in one request');
+  const full = posts[posts.length - 1];
+  assert.equal(full.secret, 'test-secret');
+  assert.equal(full.rows.length, 34);
+  assert.ok(full.rows.every((r) => r.length === 11), 'rows match the 11-column header');
+  assert.ok(full.rows.every((r) => r[1] === ''), '"Days left" is left to the Sheet formula');
+  assert.ok(full.rows.some((r) => r[0] && r[3] === 'Quick Fellowship'), 'extracted title and deadline are sent');
+
+  // Nothing changed -> pushing again sends nothing.
+  await panel.click('#push');
+  await panel.waitForFunction(() => /already up to date/.test(document.querySelector('#scan-status').textContent));
+  assert.equal(posts.length - start, 1, 'unchanged links are not re-sent');
+
+  // Edit one deadline in the panel -> only that link is re-sent, as an update.
+  await panel.locator('article.card:visible').first().locator('input[type=date]').fill('2030-01-01');
+  await panel.waitForFunction(() => document.querySelector('article.card .src')?.textContent.includes('set by hand') || true);
+  await panel.waitForTimeout(400);
+  await panel.click('#push');
+  await panel.waitForFunction(() => /^Sheet updated: 0 added, 1 updated/.test(document.querySelector('#scan-status').textContent));
+  const resent = posts[posts.length - 1];
+  assert.equal(resent.rows.length, 1);
+  assert.equal(resent.rows[0][0], '2030-01-01');
+  assert.equal(resent.rows[0][10], 'set by hand');
+
   // Storage state survives a panel reload (the worker owns the data).
   await panel.reload();
   await panel.waitForFunction(() => /34 links/.test(document.querySelector('#counts').textContent));
 
-  console.log(`ok: extension pipeline (34 links, ${fetched.length} page fetches, headings: ${headings.join(' / ')})`);
+  console.log(`ok: extension pipeline + sheet sync (${posts.length} script calls; 34 links, ${fetched.length} page fetches, headings: ${headings.join(' / ')})`);
   await ctx.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 })().catch((e) => {

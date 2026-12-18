@@ -2,9 +2,10 @@
 // and posts a daily "closing soon" notification. All writes to storage go through withItems(), which
 // serialises them so the side panel, the content script and this worker never clobber each other.
 import { analyze, normalizeUrl, hostOf, daysUntil, DEADLINE_CATEGORIES } from '../lib/extract.js';
-import { appendRows, getToken, sheetIdFrom } from '../lib/sheets.js';
+import { postRows, validateScriptUrl } from '../lib/sheets.js';
 
-const DEFAULT_SETTINGS = { sheetId: '', tab: 'Sheet1', sync: false, includeSender: true, notify: true };
+const DEFAULT_SETTINGS = { scriptUrl: '', secret: '', tab: 'Links', sync: false, includeSender: true, notify: true };
+const SYNC_BATCH = 100; // the Apps Script refuses more than 200 rows per request
 const FETCH_TIMEOUT_MS = 12000;
 const MAX_BYTES = 600 * 1024;
 
@@ -141,7 +142,7 @@ async function processQueue() {
       await processItem(next.id);
       await new Promise((r) => setTimeout(r, 300));
     }
-    await syncSheet({ interactive: false }).catch(() => {});
+    await syncSheet().catch(() => {});
   } finally {
     running = false;
   }
@@ -201,11 +202,10 @@ async function processItem(id) {
 
 // ---------- Google Sheets ----------
 
-function rowFor(it, settings, now) {
-  const left = daysUntil(it.deadline, now);
+function rowFor(it, settings) {
   return [
     it.deadline || '',
-    left == null ? '' : left,
+    '', // "Days left" is a live formula written by the Sheet script
     it.url,
     it.title || '',
     it.category,
@@ -218,25 +218,52 @@ function rowFor(it, settings, now) {
   ];
 }
 
-async function syncSheet({ interactive }) {
-  const settings = await getSettings();
-  const sheetId = sheetIdFrom(settings.sheetId);
-  if (!settings.sync || !sheetId) return { skipped: true };
-  const { items = {}, synced = {} } = await chrome.storage.local.get(['items', 'synced']);
-  const todo = Object.values(items).filter((i) => i.status === 'done' && !synced[i.id]);
-  if (!todo.length) return { appended: 0, skipped: 0 };
+// Short fingerprint of a row, so a link is re-sent only when something in it changed.
+function signature(row) {
+  const s = JSON.stringify(row);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return String(h >>> 0);
+}
 
-  const token = await getToken(interactive);
-  const now = new Date();
-  const res = await appendRows({
-    token,
-    sheetId,
-    tab: settings.tab || 'Sheet1',
-    rows: todo.map((i) => rowFor(i, settings, now)),
-  });
-  for (const i of todo) synced[i.id] = true;
-  await chrome.storage.local.set({ synced, lastSync: { at: Date.now(), ...res } });
-  return res;
+function configured(settings) {
+  return !!(validateScriptUrl(settings.scriptUrl) && settings.secret);
+}
+
+/**
+ * Push new or changed links to the Sheet. `force` ignores the auto-sync switch (used by the
+ * "Push to Sheet" button). Returns { appended, updated, skipped } or { skipped: reason }.
+ */
+async function syncSheet({ force = false } = {}) {
+  const settings = await getSettings();
+  if (!force && !settings.sync) return { skipped: 'off' };
+  if (!configured(settings)) return { skipped: 'not-configured' };
+
+  const { items = {}, synced = {} } = await chrome.storage.local.get(['items', 'synced']);
+  const todo = [];
+  for (const it of Object.values(items)) {
+    if (it.status !== 'done') continue;
+    const row = rowFor(it, settings);
+    const sig = signature(row);
+    if (synced[it.id] !== sig) todo.push({ id: it.id, row, sig });
+  }
+  const total = { appended: 0, updated: 0, skipped: 0 };
+  for (let i = 0; i < todo.length; i += SYNC_BATCH) {
+    const batch = todo.slice(i, i + SYNC_BATCH);
+    const r = await postRows({ url: settings.scriptUrl, secret: settings.secret, tab: settings.tab || 'Links', rows: batch.map((b) => b.row) });
+    for (const b of batch) synced[b.id] = b.sig;
+    total.appended += r.appended;
+    total.updated += r.updated;
+    total.skipped += r.skipped;
+    // Save progress after every batch so a failure part-way doesn't resend what already landed.
+    await chrome.storage.local.set({ synced, lastSync: { at: Date.now(), ...total } });
+  }
+  return total;
+}
+
+async function testSync() {
+  const s = await getSettings();
+  return postRows({ url: s.scriptUrl, secret: s.secret, tab: s.tab || 'Links', rows: [] });
 }
 
 // ---------- daily digest ----------
@@ -281,7 +308,7 @@ chrome.runtime.onStartup.addListener(() => {
 });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === 'digest') digest();
-  if (a.name === 'sync') syncSheet({ interactive: false }).catch(() => {});
+  if (a.name === 'sync') syncSheet().catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
@@ -324,10 +351,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
       }).then(() => { processQueue(); }));
       return true;
     case 'sync-now':
-      done(syncSheet({ interactive: true }));
+      done(syncSheet({ force: true }));
+      return true;
+    case 'test-sync':
+      done(testSync());
       return true;
     case 'resync-all':
-      done(chrome.storage.local.set({ synced: {} }).then(() => syncSheet({ interactive: true })));
+      done(chrome.storage.local.set({ synced: {} }).then(() => syncSheet({ force: true })));
       return true;
     case 'clear':
       done(chrome.storage.local.remove(['items', 'synced', 'lastSync']));
