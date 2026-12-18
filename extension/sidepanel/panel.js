@@ -2,6 +2,9 @@ import { CATEGORIES, daysUntil, hostOf, toCsv } from '../lib/extract.js';
 import { buildSections, badgeFor, summaryCounts } from '../lib/view.js';
 import { validateScriptUrl, HEADER } from '../lib/sheets.js';
 
+// Firefox exposes the promise-based API as `browser`; Chrome as `chrome`.
+const ext = globalThis.browser ?? globalThis.chrome;
+
 const $ = (sel) => document.querySelector(sel);
 const WA = 'https://web.whatsapp.com/*';
 
@@ -28,7 +31,7 @@ function el(tag, props = {}, ...kids) {
 }
 
 const safeHref = (u) => (/^https?:\/\//i.test(u) ? u : '#');
-const msg = (m) => chrome.runtime.sendMessage(m);
+const msg = (m) => ext.runtime.sendMessage(m);
 const update = (id, patch) => msg({ type: 'update-item', id, patch });
 
 // ---------- rendering ----------
@@ -145,7 +148,7 @@ function renderSettings() {
   $('#s-sync-state').textContent = ls
     ? `Last sync ${new Date(ls.at).toLocaleString()}: ${ls.appended} added, ${ls.updated || 0} updated.`
     : 'Not synced yet.';
-  chrome.permissions
+  ext.permissions
     .contains({ origins: ['https://*/*', 'http://*/*'] })
     .then((ok) => {
       $('#s-perm-state').textContent = ok
@@ -164,7 +167,7 @@ function setStatus(text, isError = false) {
 }
 
 async function whatsappTab() {
-  const tabs = await chrome.tabs.query({ url: WA });
+  const tabs = await ext.tabs.query({ url: WA });
   return tabs.find((t) => t.active) || tabs[0] || null;
 }
 
@@ -173,7 +176,7 @@ $('#scan').addEventListener('click', async () => {
   if (!tab) return setStatus('Open WhatsApp Web (web.whatsapp.com) first.', true);
   try {
     setStatus('Starting…');
-    await chrome.tabs.sendMessage(tab.id, { type: 'scan-start' });
+    await ext.tabs.sendMessage(tab.id, { type: 'scan-start' });
     $('#scan').disabled = true;
     $('#stop').hidden = false;
   } catch {
@@ -183,10 +186,10 @@ $('#scan').addEventListener('click', async () => {
 
 $('#stop').addEventListener('click', async () => {
   const tab = await whatsappTab();
-  if (tab) chrome.tabs.sendMessage(tab.id, { type: 'scan-cancel' }).catch(() => {});
+  if (tab) ext.tabs.sendMessage(tab.id, { type: 'scan-cancel' }).catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((m) => {
+ext.runtime.onMessage.addListener((m) => {
   if (!m || m.type !== 'scan-progress') return;
   if (m.error) {
     setStatus(m.error, true);
@@ -268,21 +271,21 @@ function readSettingsForm() {
 $('#s-save').addEventListener('click', async () => {
   const { error, settings } = readSettingsForm();
   if (error) return setStatus(error, true);
-  await chrome.storage.local.set({ settings });
+  await ext.storage.local.set({ settings });
   setStatus('Settings saved.');
 });
 
 $('#s-test').addEventListener('click', async () => {
   const { error, settings } = readSettingsForm();
   if (error) return setStatus(error, true);
-  await chrome.storage.local.set({ settings });
+  await ext.storage.local.set({ settings });
   setStatus('Testing…');
   const r = await msg({ type: 'test-sync' });
   setStatus(r.ok ? 'Connected. The script accepted the secret and the Sheet is ready.' : `Test failed: ${r.error}`, !r.ok);
 });
 
 $('#s-perm').addEventListener('click', async () => {
-  const ok = await chrome.permissions.request({ origins: ['https://*/*', 'http://*/*'] });
+  const ok = await ext.permissions.request({ origins: ['https://*/*', 'http://*/*'] });
   renderSettings();
   if (ok) msg({ type: 'recheck-all-needing' });
 });
@@ -306,7 +309,7 @@ $('#search').addEventListener('input', (e) => {
 // ---------- boot ----------
 
 async function load() {
-  const d = await chrome.storage.local.get(['items', 'settings', 'lastSync']);
+  const d = await ext.storage.local.get(['items', 'settings', 'lastSync']);
   state.items = d.items || {};
   state.settings = { ...state.settings, ...(d.settings || {}) };
   state.lastSync = d.lastSync || null;
@@ -314,7 +317,7 @@ async function load() {
   renderSettings();
 }
 
-chrome.storage.onChanged.addListener((ch, area) => {
+ext.storage.onChanged.addListener((ch, area) => {
   if (area !== 'local') return;
   if (ch.items) state.items = ch.items.newValue || {};
   if (ch.settings) state.settings = { ...state.settings, ...(ch.settings.newValue || {}) };

@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "test:e2e": "node tests/content.e2e.cjs"
+    "test:e2e": "node tests/content.e2e.cjs",
+    "build": "node scripts/build.mjs",
+    "build:firefox": "node scripts/build.mjs firefox",
+    "lint:firefox": "npx --yes web-ext lint --source-dir dist/firefox"
   }
 }

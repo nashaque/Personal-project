@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Links Digest</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header>
+    <div class="title-row">
+      <h1>Links Digest</h1>
+      <span id="counts" class="muted"></span>
+    </div>
+
+    <div class="actions">
+      <button id="scan" class="primary" title="Open Group info → Media, links and docs → Links in WhatsApp Web first">Scan Links tab</button>
+      <button id="stop" hidden>Stop</button>
+      <button id="export">Export CSV</button>
+      <button id="push" title="Append new rows to the shared Google Sheet">Push to Sheet</button>
+    </div>
+    <p id="scan-status" class="status" role="status" aria-live="polite"></p>
+
+    <div class="filters">
+      <input id="search" type="search" placeholder="Search title, domain, sender…" aria-label="Search">
+      <div id="chips" class="chips" role="group" aria-label="Filter by category"></div>
+    </div>
+  </header>
+
+  <main id="list"></main>
+
+  <details id="settings">
+    <summary>Settings</summary>
+    <div class="settings-body">
+      <label>Apps Script web-app URL
+        <input id="s-url" type="text" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Secret (the SECRET you set in the script)
+        <input id="s-secret" type="password" autocomplete="off">
+      </label>
+      <label>Tab name
+        <input id="s-tab" type="text" placeholder="Links">
+      </label>
+      <label class="check"><input id="s-sync" type="checkbox"> Send new and changed links to the Sheet automatically (every 30 min)</label>
+      <label class="check"><input id="s-sender" type="checkbox"> Include who shared each link</label>
+      <label class="check"><input id="s-notify" type="checkbox"> Daily 9am notification for deadlines within 7 days</label>
+      <div class="row">
+        <button id="s-save" class="primary">Save</button>
+        <button id="s-test">Test connection</button>
+        <button id="s-perm">Allow reading link pages</button>
+      </div>
+      <p id="s-perm-state" class="muted"></p>
+      <p id="s-sync-state" class="muted"></p>
+      <div class="row">
+        <button id="s-recheck">Re-check items needing a look</button>
+        <button id="s-resync">Re-send everything</button>
+        <button id="s-clear" class="danger">Clear all data</button>
+      </div>
+    </div>
+  </details>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

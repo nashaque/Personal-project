@@ -4,6 +4,9 @@
 import { analyze, normalizeUrl, hostOf, daysUntil, DEADLINE_CATEGORIES } from '../lib/extract.js';
 import { postRows, validateScriptUrl } from '../lib/sheets.js';
 
+// Firefox exposes the promise-based API as `browser`; Chrome as `chrome`.
+const ext = globalThis.browser ?? globalThis.chrome;
+
 const DEFAULT_SETTINGS = { scriptUrl: '', secret: '', tab: 'Links', sync: false, includeSender: true, notify: true };
 const SYNC_BATCH = 100; // the Apps Script refuses more than 200 rows per request
 const FETCH_TIMEOUT_MS = 12000;
@@ -17,9 +20,9 @@ const NO_FETCH = /(^|\.)(instagram\.com|facebook\.com|fb\.com|fb\.me|x\.com|twit
 let chain = Promise.resolve();
 function withItems(fn) {
   const run = chain.then(async () => {
-    const { items = {} } = await chrome.storage.local.get('items');
+    const { items = {} } = await ext.storage.local.get('items');
     const out = await fn(items);
-    await chrome.storage.local.set({ items });
+    await ext.storage.local.set({ items });
     return out;
   });
   chain = run.catch(() => {});
@@ -27,7 +30,7 @@ function withItems(fn) {
 }
 
 async function getSettings() {
-  const { settings = {} } = await chrome.storage.local.get('settings');
+  const { settings = {} } = await ext.storage.local.get('settings');
   return { ...DEFAULT_SETTINGS, ...settings };
 }
 
@@ -80,7 +83,7 @@ function ingest(incoming) {
 // ---------- page fetching ----------
 
 async function hasPagePermission() {
-  return chrome.permissions.contains({ origins: ['https://*/*', 'http://*/*'] });
+  return ext.permissions.contains({ origins: ['https://*/*', 'http://*/*'] });
 }
 
 async function readLimited(res) {
@@ -136,7 +139,7 @@ async function processQueue() {
   running = true;
   try {
     for (;;) {
-      const { items = {} } = await chrome.storage.local.get('items');
+      const { items = {} } = await ext.storage.local.get('items');
       const next = Object.values(items).find((i) => i.status === 'pending');
       if (!next) break;
       await processItem(next.id);
@@ -149,7 +152,7 @@ async function processQueue() {
 }
 
 async function processItem(id) {
-  const { items = {} } = await chrome.storage.local.get('items');
+  const { items = {} } = await ext.storage.local.get('items');
   const item = items[id];
   if (!item) return;
 
@@ -239,7 +242,7 @@ async function syncSheet({ force = false } = {}) {
   if (!force && !settings.sync) return { skipped: 'off' };
   if (!configured(settings)) return { skipped: 'not-configured' };
 
-  const { items = {}, synced = {} } = await chrome.storage.local.get(['items', 'synced']);
+  const { items = {}, synced = {} } = await ext.storage.local.get(['items', 'synced']);
   const todo = [];
   for (const it of Object.values(items)) {
     if (it.status !== 'done') continue;
@@ -256,7 +259,7 @@ async function syncSheet({ force = false } = {}) {
     total.updated += r.updated;
     total.skipped += r.skipped;
     // Save progress after every batch so a failure part-way doesn't resend what already landed.
-    await chrome.storage.local.set({ synced, lastSync: { at: Date.now(), ...total } });
+    await ext.storage.local.set({ synced, lastSync: { at: Date.now(), ...total } });
   }
   return total;
 }
@@ -271,7 +274,7 @@ async function testSync() {
 async function digest() {
   const settings = await getSettings();
   if (!settings.notify) return;
-  const { items = {} } = await chrome.storage.local.get('items');
+  const { items = {} } = await ext.storage.local.get('items');
   const now = new Date();
   const soon = Object.values(items)
     .filter((i) => !i.done && i.deadline && daysUntil(i.deadline, now) >= 0 && daysUntil(i.deadline, now) <= 7)
@@ -279,9 +282,9 @@ async function digest() {
   if (!soon.length) return;
   const first = soon[0];
   const d = daysUntil(first.deadline, now);
-  await chrome.notifications.create('digest', {
+  await ext.notifications.create('digest', {
     type: 'basic',
-    iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+    iconUrl: ext.runtime.getURL('icons/icon128.png'),
     title: `${soon.length} deadline${soon.length > 1 ? 's' : ''} in the next 7 days`,
     message: `${d === 0 ? 'Today' : d === 1 ? 'Tomorrow' : `In ${d} days`}: ${first.title}`,
   });
@@ -291,27 +294,38 @@ function scheduleDigest() {
   const next = new Date();
   next.setHours(9, 0, 0, 0);
   if (next <= new Date()) next.setDate(next.getDate() + 1);
-  chrome.alarms.create('digest', { when: next.getTime(), periodInMinutes: 24 * 60 });
-  chrome.alarms.create('sync', { periodInMinutes: 30 });
+  ext.alarms.create('digest', { when: next.getTime(), periodInMinutes: 24 * 60 });
+  ext.alarms.create('sync', { periodInMinutes: 30 });
 }
 
 // ---------- wiring ----------
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+// Chrome opens its side panel when the toolbar button is clicked; Firefox needs an explicit toggle
+// (and must call it synchronously inside the click, so this listener does nothing else first).
+function setUpPanelButton() {
+  if (ext.sidePanel && ext.sidePanel.setPanelBehavior) {
+    ext.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  }
+}
+if (ext.sidebarAction && ext.sidebarAction.toggle) {
+  ext.action.onClicked.addListener(() => ext.sidebarAction.toggle());
+}
+
+ext.runtime.onInstalled.addListener(() => {
+  setUpPanelButton();
   scheduleDigest();
 });
-chrome.runtime.onStartup.addListener(() => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+ext.runtime.onStartup.addListener(() => {
+  setUpPanelButton();
   scheduleDigest();
   processQueue();
 });
-chrome.alarms.onAlarm.addListener((a) => {
+ext.alarms.onAlarm.addListener((a) => {
   if (a.name === 'digest') digest();
   if (a.name === 'sync') syncSheet().catch(() => {});
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+ext.runtime.onMessage.addListener((msg, _sender, reply) => {
   const done = (p) =>
     p.then((r) => reply({ ok: true, ...(r && typeof r === 'object' ? r : {}) })).catch((e) => reply({ ok: false, error: e.message }));
 
@@ -357,10 +371,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
       done(testSync());
       return true;
     case 'resync-all':
-      done(chrome.storage.local.set({ synced: {} }).then(() => syncSheet({ force: true })));
+      done(ext.storage.local.set({ synced: {} }).then(() => syncSheet({ force: true })));
       return true;
     case 'clear':
-      done(chrome.storage.local.remove(['items', 'synced', 'lastSync']));
+      done(ext.storage.local.remove(['items', 'synced', 'lastSync']));
       return true;
     default:
       return false;

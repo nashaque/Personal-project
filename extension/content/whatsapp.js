@@ -7,6 +7,9 @@
 (() => {
   'use strict';
 
+  // Firefox exposes the promise-based API as `browser`; Chrome as `chrome`. Undefined outside an extension (tests).
+  const ext = globalThis.browser ?? globalThis.chrome;
+
   const SEL = {
     gallery: '[data-testid="link-gallery"]',
     row: '[data-testid="link-gallery-msg"]',
@@ -260,8 +263,8 @@
 
   function send(msg) {
     try {
-      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
-        chrome.runtime.sendMessage(msg).catch(() => {});
+      if (ext && ext.runtime && ext.runtime.id) {
+        ext.runtime.sendMessage(msg).catch(() => {});
       }
     } catch {
       /* extension was reloaded; this content script is stale */
@@ -283,7 +286,7 @@
       }, 1200);
     }).observe(document.body, { childList: true, subtree: true });
 
-    chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    ext.runtime.onMessage.addListener((msg, _sender, reply) => {
       if (msg && msg.type === 'scan-start') {
         scan(send);
         reply({ ok: true });
@@ -300,5 +303,5 @@
   // Exposed for tests; harmless in production.
   globalThis.__waLinksDigest = { SEL, parseRow, harvestRows, harvestChat, resolveDateLabel, parsePrePlain, scan };
 
-  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) start();
+  if (ext && ext.runtime && ext.runtime.id) start();
 })();
