@@ -1,0 +1,121 @@
+<!doctype html>
+<!-- Mock of WhatsApp Web's "Media, links and docs -> Links" tab, modelled on real markup
+     (data-testid structure, virtualized rows, end-of-list marker). Names are fictional. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  #drawer { height: 420px; overflow-y: auto; border: 1px solid #ccc; width: 360px; }
+  .hdr { display: flex; gap: 6px; padding: 6px; align-items: center; }
+</style>
+</head>
+<body>
+<div id="drawer">
+  <div data-testid="link-gallery" id="gallery"></div>
+</div>
+<script>
+  const N = 30;
+  const GROUP = 'Opportunity Hub';
+  const labels = ['Yesterday', 'Thursday', '2026-12-12', '2026-12-05'];
+  const people = ['Alice', 'Bob', 'You'];
+
+  // Row kinds: 0 rich preview, 1 bare link (no preview), 2 message with two links.
+  function spec(i) {
+    const kind = i % 7 === 3 ? 1 : i % 7 === 5 ? 2 : 0;
+    const who = people[i % 3];
+    return {
+      i, kind, who,
+      id: 'MSG' + i,
+      real: who === 'You' ? 'Carol' : who,
+      date: '2026-12-' + String(18 - (i % 12)).padStart(2, '0'),
+      label: labels[i % labels.length],
+      url: `https://example.org/opportunity-${i}?utm_source=wa`,
+      url2: `https://example.org/second-${i}`,
+      title: `Opportunity ${i}: Fellowship call`,
+    };
+  }
+
+  function rowShell(s, inner) {
+    const avatar = s.who === 'You' ? '<img alt="">' : '<div><span aria-hidden="true"><svg></svg></span></div>';
+    return `
+      <div tabindex="-1">
+      <div data-testid="link-gallery-msg" data-row="${s.i}">
+        <div class="hdr">
+          <div>${avatar}</div>
+          <span title="${s.who}" dir="auto">${s.who}</span>
+          <span class="sep"></span>
+          <span title="${GROUP}" dir="auto">${GROUP}</span>
+          <div dir="auto">${s.label}</div>
+          <div><span aria-hidden="true"><svg></svg></span></div>
+        </div>
+        <div data-wa-app-portal><div role="row">
+          <div data-id="${s.id}" data-testid="conv-msg-${s.id}">${inner}</div>
+        </div></div>
+      </div></div>`;
+  }
+
+  function virtualized(s) {
+    return rowShell(s, '<div data-virtualized="true" style="min-height:120px"><div></div></div>');
+  }
+
+  function rendered(s) {
+    const pre = `[10:25 p.m., ${s.date}] ${s.real}: `;
+    let body;
+    if (s.kind === 1) {
+      body = `<div data-testid="link-msg"><div data-testid="link-preview-container">
+          <div data-testid="link-preview-no-thumb"></div>
+          <div><div title="${s.url}"><span data-testid="link-preview-title">${s.url}</span></div>
+          <div data-testid="url-element"><span>example.org</span></div></div></div>
+          <span data-testid="selectable-text"><a href="${s.url}" data-testid="selectable-text">${s.url}</a></span></div>`;
+    } else {
+      const links = s.kind === 2
+        ? `<span><a href="${s.url}" data-testid="selectable-text">${s.url}</a></span> and <span><a href="${s.url2}" data-testid="selectable-text">${s.url2}</a></span>`
+        : `<span><a href="${s.url}" data-testid="selectable-text">${s.url}</a></span>`;
+      body = `<div data-testid="msg-container"><div><div class="copyable-text" data-pre-plain-text="${pre}">
+          <div data-testid="link-preview-container">
+            <div><div title="${s.title}"><span data-testid="link-preview-title">${s.title}</span></div>
+            <div data-testid="link-description"><span title="Deadline: 15 January 2027. Fully funded.">Deadline: 15 January 2027. Fully funded.</span></div>
+            <div data-testid="url-element"><span>example.org</span></div></div>
+          </div>
+          <span data-testid="selectable-text">${links}</span>
+        </div></div></div>`;
+    }
+    return rowShell(s, `<div data-virtualized="false"><div>${body}</div></div>`);
+  }
+
+  const gallery = document.getElementById('gallery');
+  const drawer = document.getElementById('drawer');
+  const specs = Array.from({ length: N }, (_, i) => spec(i));
+  const live = new Set();
+
+  function sync() {
+    // Render only rows within ~1 viewport of the visible area, like WhatsApp does.
+    const top = drawer.scrollTop - drawer.clientHeight;
+    const bottom = drawer.scrollTop + drawer.clientHeight * 2;
+    let y = 0;
+    const kids = Array.from(gallery.children).filter((c) => c.dataset.end === undefined);
+    kids.forEach((el, idx) => {
+      const h = el.offsetHeight;
+      const visible = y + h >= top && y <= bottom;
+      const want = visible;
+      if (want !== live.has(idx)) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = (want ? rendered(specs[idx]) : virtualized(specs[idx])).trim();
+        el.replaceWith(tmp.firstElementChild);
+        want ? live.add(idx) : live.delete(idx);
+      }
+      y += h;
+    });
+  }
+
+  gallery.innerHTML = specs.map(virtualized).join('');
+  const end = document.createElement('div');
+  end.dataset.end = '1';
+  end.innerHTML = '<div><div>Use WhatsApp on your phone to see messages from before 2026-09-07.</div></div>';
+  gallery.appendChild(end);
+  drawer.addEventListener('scroll', sync);
+  sync();
+</script>
+</body>
+</html>
