@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Application Command Center</title>
+<meta name="claude:search" content="A job application tracker with a pipeline board, a CV health check and per-job tailoring suggestions. You add jobs, paste job descriptions, see a keyword fit score and missing keywords, and can ask Claude for rewritten bullets and a cover letter opener. Also shows a funnel summary and follow-up reminders. Similar to a kanban job search board.">
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1d1d1b;--mute:#6b6a64;--line:#e3e1da;--acc:#2f5fd0;--accbg:#e8eefc;--ok:#1f7a4d;--warn:#b26a00;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#161615;--card:#201f1e;--ink:#eeece6;--mute:#9a988f;--line:#34332f;--acc:#8fb0ff;--accbg:#27314d;--ok:#6fd3a1;--warn:#f0b25a;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:18px;margin:0}
+nav{display:flex;gap:6px}
+nav a{padding:8px 14px;border-radius:8px;color:var(--ink);text-decoration:none;min-height:40px;display:inline-flex;align-items:center}
+nav a.on{background:var(--accbg);color:var(--acc);font-weight:600}
+main{padding:20px;max-width:1400px;margin:0 auto}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:8px 14px;min-height:40px}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+@media(prefers-color-scheme:dark){button.pri{color:#111}}
+button.link{border:0;background:none;color:var(--acc);padding:4px}
+input,select,textarea{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+textarea{min-height:140px;resize:vertical}
+label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
+.board{display:grid;grid-template-columns:repeat(6,minmax(220px,1fr));gap:12px;overflow-x:auto;padding-bottom:8px}
+.col{background:color-mix(in srgb,var(--line) 35%,transparent);border-radius:12px;padding:10px;min-width:0}
+.col h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);display:flex;justify-content:space-between}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;cursor:pointer}
+.card:hover{border-color:var(--acc)}
+.card b{display:block}
+.meta{font-size:12.5px;color:var(--mute)}
+.pill{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;background:var(--accbg);color:var(--acc);margin-right:4px}
+.pill.ok{color:var(--ok)}.pill.warn{color:var(--warn)}.pill.bad{color:var(--bad)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bar{height:10px;border-radius:6px;background:var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc)}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;padding:20px;overflow:auto;z-index:5}
+.modal>div{background:var(--bg);border-radius:14px;padding:18px;width:min(760px,100%)}
+.kw span{display:inline-block;margin:2px 4px 2px 0;padding:2px 9px;border-radius:99px;font-size:13px}
+.kw .y{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.kw .n{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+ul{padding-left:20px;margin:6px 0}
+.ai{white-space:pre-wrap;background:var(--accbg);border-radius:10px;padding:12px;margin-top:10px}
+.empty{color:var(--mute);padding:8px}
+@media(max-width:700px){.board{grid-template-columns:repeat(6,80vw)}main{padding:12px}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="application/json" id="state">{"profile":{"cv":"","aiReview":""},"jobs":[]}</script>
+<script>
+const STAGES=["Wishlist","Applied","Screening","Interview","Offer","Closed"];
+const STOP=new Set("a about above after again all also am an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having he her here hers him his how i if in into is it its just me more most my no nor not of off on once only or other our out over own same she should so some such than that the their them then there these they this those through to too under until up us very was we were what when where which while who whom why will with would you your etc per including able ability work working team teams experience years year strong role join looking responsibilities requirements required plus new us within across using use ensure support help well need needs want must should like good great including based related".split(" "));
+const WEAK=["responsible for","duties included","worked on","helped with","assisted with","tasked with","various","etc"];
+let S=JSON.parse(document.getElementById("state").textContent);
+let cap={artifact:null,sample:null},view="board",open=null,saving=false,pending=false;
+const $=(s,r=document)=>r.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const today=()=>new Date().toISOString().slice(0,10);
+const days=(a,b)=>Math.round((new Date(b)-new Date(a))/864e5);
+const uid=()=>Math.random().toString(36).slice(2,9);
+
+/* ---------- analysis ---------- */
+function tokens(t){return (t.toLowerCase().match(/[a-z][a-z0-9+#.\-]{1,}/g)||[]).map(w=>w.replace(/[.\-]+$/,"")).filter(w=>w.length>2&&!STOP.has(w))}
+function jdTerms(jd){const f={};tokens(jd).forEach(w=>f[w]=(f[w]||0)+1);return Object.entries(f).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,40)}
+function fit(job){
+  if(!S.profile.cv.trim()||!job.jd.trim())return null;
+  const cv=new Set(tokens(S.profile.cv)),terms=jdTerms(job.jd);
+  let tot=0,got=0;const hit=[],miss=[];
+  terms.forEach(([w,n])=>{tot+=n;if(cv.has(w)){got+=n;hit.push(w)}else miss.push(w)});
+  return{score:tot?Math.round(got/tot*100):0,hit,miss};
+}
+function cvHealth(cv){
+  const out=[],t=cv.trim();if(!t)return[["bad","Paste your CV on this page to run the check."]];
+  const words=t.split(/\s+/).length,low=t.toLowerCase();
+  out.push([words<250?"warn":words>900?"warn":"ok",`Length: ${words} words (aim for roughly 300 to 800, one to two pages).`]);
+  out.push([/[\w.+-]+@[\w-]+\.[\w.]+/.test(t)?"ok":"bad",/[\w.+-]+@[\w-]+\.[\w.]+/.test(t)?"Email found.":"No email address found."]);
+  out.push([/\+?\d[\d\s().-]{7,}/.test(t)?"ok":"warn",/\+?\d[\d\s().-]{7,}/.test(t)?"Phone number found.":"No phone number found."]);
+  ["summary|profile|objective","experience|employment","education","skills"].forEach(s=>{const ok=new RegExp("^\\s*("+s+")",'mi').test(t);out.push([ok?"ok":"warn",ok?`Section found: ${s.split("|")[0]}.`:`No clear "${s.split("|")[0]}" heading.`])});
+  const nums=(t.match(/\b\d+(\.\d+)?\s?(%|k|m|x|\+)|[$£€]\s?\d/gi)||[]).length;
+  out.push([nums>=4?"ok":nums>=1?"warn":"bad",`${nums} quantified results (percentages, money, scale). Aim for at least one per role.`]);
+  const weak=WEAK.filter(w=>low.includes(w));
+  out.push([weak.length?"warn":"ok",weak.length?`Weak phrasing: ${weak.map(w=>'"'+w+'"').join(", ")}. Start bullets with strong verbs (led, built, cut, grew).`:"No weak filler phrases found."]);
+  const bullets=(t.match(/^\s*[-•*▪]/gm)||[]).length;
+  out.push([bullets>=5?"ok":"warn",bullets>=5?`${bullets} bullet points found.`:"Few bullet points. Use short bullets for achievements."]);
+  return out;
+}
+function followUps(){return S.jobs.filter(j=>j.followup&&!["Offer","Closed","Wishlist"].includes(j.status)).sort((a,b)=>a.followup.localeCompare(b.followup))}
+
+/* ---------- persistence ---------- */
+function serialize(){
+  const c=document.documentElement.cloneNode(true);
+  $("#app",c).innerHTML="";
+  $("#state",c).textContent=JSON.stringify(S).replace(/</g,"\\u003c");
+  return "<!DOCTYPE html>\n"+c.outerHTML;
+}
+async function save(){
+  if(!cap.artifact){toast("Read-only view: changes are not saved.");return}
+  try{await cap.artifact.publish(serialize())}catch(e){if(e&&e.code!=="conflict")toast("Could not save: "+(e.message||e.code))}
+}
+function toast(m){const d=document.createElement("div");d.textContent=m;d.style.cssText="position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;z-index:9";document.body.append(d);setTimeout(()=>d.remove(),3000)}
+function commit(){render();clearTimeout(commit.t);commit.t=setTimeout(save,600)}
+
+/* ---------- render ---------- */
+function render(){
+  const f=followUps().filter(j=>j.followup<=today()).length;
+  $("#app").innerHTML=`<header><h1>Job Application Command Center</h1>
+  <nav>${[["board","Pipeline"],["profile","CV & profile"],["insights","Insights"+(f?` (${f})`:"")]].map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}">${l}</a>`).join("")}</nav>
+  <button class="pri" id="add">+ Add job</button></header><main id="main"></main><div id="dlg"></div>`;
+  $("#add").onclick=()=>{open={id:uid(),company:"",role:"",url:"",status:"Wishlist",deadline:"",followup:"",jd:"",notes:"",added:today(),updated:today(),ai:"",isNew:true};dialog()};
+  ({board:board,profile:profile,insights:insights})[view]();
+  if(open)dialog();
+}
+function board(){
+  const m=$("#main");
+  if(!S.jobs.length){m.innerHTML=`<div class="panel"><b>No applications yet.</b><p class="meta">Click "+ Add job", paste the job description, and the page will score it against your CV. Start by pasting your CV on the "CV & profile" tab.</p></div>`}
+  else m.innerHTML=`<div class="board">${STAGES.map(s=>{const js=S.jobs.filter(j=>j.status===s);return`<div class="col"><h3>${s}<span>${js.length}</span></h3>${js.map(j=>{const r=fit(j);const od=j.followup&&j.followup<=today()&&!["Offer","Closed","Wishlist"].includes(s);return`<div class="card" data-id="${j.id}"><b>${esc(j.role||"Untitled role")}</b><div class="meta">${esc(j.company)}</div><div style="margin-top:6px">${r?`<span class="pill ${r.score>=70?"ok":r.score>=45?"warn":"bad"}">Fit ${r.score}%</span>`:""}${j.deadline?`<span class="pill">Due ${esc(j.deadline)}</span>`:""}${od?`<span class="pill bad">Follow up</span>`:""}</div></div>`}).join("")||'<div class="empty">Empty</div>'}</div>`}).join("")}</div>`;
+  m.querySelectorAll(".card").forEach(c=>c.onclick=()=>{open={...S.jobs.find(j=>j.id===c.dataset.id)};dialog()});
+}
+function profile(){
+  const h=cvHealth(S.profile.cv);
+  $("#main").innerHTML=`<div class="grid2"><div class="panel"><h3 style="margin-top:0">Master CV</h3><p class="meta">Paste your full CV or profile text. All fit scores use this text.</p><textarea id="cv" style="min-height:360px">${esc(S.profile.cv)}</textarea><div class="row" style="margin-top:10px"><button class="pri" id="savecv">Save CV</button></div></div>
+  <div><div class="panel"><h3 style="margin-top:0">CV health check</h3><ul id="health" style="list-style:none;padding:0">${h.map(([k,t])=>`<li style="margin:6px 0"><span class="pill ${k}">${k==="ok"?"OK":k==="warn"?"Improve":"Fix"}</span>${esc(t)}</li>`).join("")}</ul></div>
+  <div class="panel"><h3 style="margin-top:0">Deeper review by Claude</h3><p class="meta">Sends your CV text to Claude for a written critique.</p><button id="aicv" ${cap.sample&&S.profile.cv.trim()?"":"disabled"}>Review my CV</button><div class="ai" id="aicvout" ${S.profile.aiReview?"":"hidden"}></div></div></div></div>`;
+  $("#aicvout").textContent=S.profile.aiReview||"";
+  $("#savecv").onclick=()=>{S.profile.cv=$("#cv").value;commit()};
+  $("#aicv").onclick=async()=>{const b=$("#aicv");b.disabled=true;b.textContent="Reviewing...";try{const r=await cap.sample(`You are a senior recruiter. Review this CV. Give: 1) top 5 weaknesses, 2) 5 concrete rewrites of weak bullets, 3) missing sections. Be specific and concise, plain text, no markdown tables.\n\nCV:\n${S.profile.cv}`,{modelTier:"default",onText:({text})=>{$("#aicvout").hidden=false;$("#aicvout").textContent=text}});S.profile.aiReview=r.text;commit()}catch(e){toast("Claude review failed: "+(e.message||e.code));b.disabled=false;b.textContent="Review my CV"}};
+}
+function insights(){
+  const n=s=>S.jobs.filter(j=>j.status===s).length,total=S.jobs.length,applied=total-n("Wishlist");
+  const reached=S.jobs.filter(j=>["Screening","Interview","Offer"].includes(j.status)).length;
+  const pct=(a,b)=>b?Math.round(a/b*100):0;
+  const fu=followUps();
+  const rows=[["Wishlist",n("Wishlist")],["Applied",applied],["Responded",reached],["Interview+",S.jobs.filter(j=>["Interview","Offer"].includes(j.status)).length],["Offer",n("Offer")]];
+  const max=Math.max(1,...rows.map(r=>r[1]));
+  $("#main").innerHTML=`<div class="grid2"><div class="panel"><h3 style="margin-top:0">Funnel</h3>${rows.map(([l,v])=>`<div style="margin:10px 0"><div class="row" style="justify-content:space-between"><span>${l}</span><b>${v}</b></div><div class="bar"><i style="width:${v/max*100}%"></i></div></div>`).join("")}<p class="meta">Response rate: ${pct(reached,applied)}% of applications. Rejected/closed: ${n("Closed")}.</p></div>
+  <div class="panel"><h3 style="margin-top:0">Follow-up queue</h3>${fu.length?`<ul>${fu.map(j=>`<li>${j.followup<=today()?'<span class="pill bad">Overdue</span>':""}<b>${esc(j.company)}</b> (${esc(j.role)}), ${esc(j.followup)}</li>`).join("")}</ul>`:'<div class="empty">No follow-ups scheduled. Set a follow-up date on an applied job (about 7 days after applying is typical).</div>'}
+  <h3>Export</h3><button id="csv">Copy all jobs as CSV</button></div></div>`;
+  $("#csv").onclick=async()=>{const q=v=>'"'+String(v??"").replace(/"/g,'""')+'"',cols=["company","role","status","url","deadline","followup","added","updated"];const csv=[cols.join(","),...S.jobs.map(j=>cols.map(c=>q(j[c])).join(","))].join("\n");try{await navigator.clipboard.writeText(csv);toast("CSV copied")}catch{toast("Copy blocked by the browser")}};
+}
+function dialog(){
+  const j=open,r=fit(j);
+  const h=$("#dlg");
+  h.innerHTML=`<div class="modal"><div>
+  <div class="row" style="justify-content:space-between"><h2 style="margin:0">${j.isNew?"Add job":"Job details"}</h2><button id="x">Close</button></div>
+  <div class="grid2"><div><label>Company</label><input id="f-company" value="${esc(j.company)}"><label>Role</label><input id="f-role" value="${esc(j.role)}"><label>Link</label><input id="f-url" value="${esc(j.url)}"></div>
+  <div><label>Status</label><select id="f-status">${STAGES.map(s=>`<option ${s===j.status?"selected":""}>${s}</option>`).join("")}</select><label>Deadline</label><input type="date" id="f-deadline" value="${esc(j.deadline)}"><label>Follow up on</label><input type="date" id="f-followup" value="${esc(j.followup)}"></div></div>
+  <label>Job description (paste here)</label><textarea id="f-jd">${esc(j.jd)}</textarea>
+  <label>Notes, contacts</label><textarea id="f-notes" style="min-height:70px">${esc(j.notes)}</textarea>
+  <div class="row" style="margin-top:12px"><button class="pri" id="sv">Save</button><button id="an">Analyse fit</button>${j.isNew?"":'<button id="del" class="link" style="color:var(--bad)">Delete</button>'}</div>
+  <div id="tailor"></div></div></div>`;
+  const read=()=>{["company","role","url","status","deadline","followup","jd","notes"].forEach(k=>j[k]=$("#f-"+k).value)};
+  $("#x").onclick=()=>{open=null;h.innerHTML=""};
+  $("#sv").onclick=()=>{read();j.updated=today();if(j.status==="Applied"&&!j.followup){const d=new Date();d.setDate(d.getDate()+7);j.followup=d.toISOString().slice(0,10)}delete j.isNew;const i=S.jobs.findIndex(x=>x.id===j.id);i<0?S.jobs.push(j):S.jobs[i]=j;open=null;commit()};
+  const del=$("#del");if(del)del.onclick=()=>{if(del.dataset.s!=="1"){del.dataset.s="1";del.textContent="Click again to delete";return}S.jobs=S.jobs.filter(x=>x.id!==j.id);open=null;commit()};
+  $("#an").onclick=()=>{read();tailor(j)};
+  if(r)tailor(j);
+}
+function tailor(j){
+  const t=$("#tailor"),r=fit(j);
+  if(!S.profile.cv.trim()){t.innerHTML='<div class="panel" style="margin-top:12px">Add your CV on the "CV & profile" tab first.</div>';return}
+  if(!r){t.innerHTML='<div class="panel" style="margin-top:12px">Paste a job description to see the match.</div>';return}
+  t.innerHTML=`<div class="panel" style="margin-top:12px"><h3 style="margin-top:0">Fit ${r.score}%</h3><div class="bar"><i style="width:${r.score}%"></i></div>
+  <p><b>In your CV</b></p><div class="kw">${r.hit.map(w=>`<span class="y">${esc(w)}</span>`).join("")||"None"}</div>
+  <p><b>Missing from your CV</b> <span class="meta">(add the ones that are true for you)</span></p><div class="kw">${r.miss.map(w=>`<span class="n">${esc(w)}</span>`).join("")||"None"}</div>
+  <p><b>Tailoring checklist</b></p><ul><li>Mirror the exact wording of ${r.miss.slice(0,3).map(esc).join(", ")||"the key terms"} where you genuinely have the experience.</li><li>Move the 3 bullets most relevant to ${esc(j.role||"this role")} to the top of each position.</li><li>Open your summary with the strongest matched terms: ${r.hit.slice(0,4).map(esc).join(", ")}.</li><li>Add a number to each of those bullets (scale, %, time or money saved).</li><li>Cover letter hook: name ${esc(j.company||"the company")} and tie ${esc(r.hit[0]||"your top skill")} to one concrete result.</li></ul>
+  <button id="aij" ${cap.sample?"":"disabled"}>Ask Claude for tailored text</button><div class="ai" id="aiout" ${j.ai?"":"hidden"}></div></div>`;
+  $("#aiout").textContent=j.ai||"";
+  $("#aij").onclick=async()=>{const b=$("#aij");b.disabled=true;b.textContent="Writing...";try{const x=await cap.sample(`You are a career coach. Using ONLY facts in the CV (never invent experience), tailor it to the job. Output plain text with these headings: Summary (3 lines), Reworded bullets (5, each rewritten from a real CV bullet, mirroring job wording), Cover letter opener (4 sentences), Gaps to address honestly.\n\nJOB: ${j.role} at ${j.company}\n${j.jd}\n\nCV:\n${S.profile.cv}`,{modelTier:"default",onText:({text})=>{$("#aiout").hidden=false;$("#aiout").textContent=text}});j.ai=x.text;const i=S.jobs.findIndex(y=>y.id===j.id);if(i>=0){S.jobs[i].ai=j.ai;clearTimeout(commit.t);commit.t=setTimeout(save,300)}}catch(e){toast("Claude failed: "+(e.message||e.code))}b.disabled=false;b.textContent="Ask Claude for tailored text"}
+}
+function route(){const h=location.hash.slice(1);view=["board","profile","insights"].includes(h)?h:"board";render()}
+addEventListener("hashchange",route);
+route();
+(async()=>{try{cap.artifact=await claude.use("artifact")}catch{}try{cap.sample=await claude.use("sample")}catch{}if(cap.sample||cap.artifact)render()})();
+</script>
+</body>
+</html>
