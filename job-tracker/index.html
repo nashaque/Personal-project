@@ -55,7 +55,7 @@ ul{padding-left:20px;margin:6px 0}
 const STAGES=["Wishlist","Applied","Screening","Interview","Offer","Closed"];
 const STOP=new Set("a about above after again all also am an and any are as at be because been before being below between both but by can could did do does doing down during each few for from further had has have having he her here hers him his how i if in into is it its just me more most my no nor not of off on once only or other our out over own same she should so some such than that the their them then there these they this those through to too under until up us very was we were what when where which while who whom why will with would you your etc per including able ability work working team teams experience years year strong role join looking responsibilities requirements required plus new us within across using use ensure support help well need needs want must should like good great including based related".split(" "));
 const WEAK=["responsible for","duties included","worked on","helped with","assisted with","tasked with","various","etc"];
-let S=JSON.parse(document.getElementById("state").textContent);
+let S=JSON.parse(document.getElementById("state").textContent);S.inbox=S.inbox||[];
 let cap={artifact:null,sample:null},view="board",open=null,saving=false,pending=false;
 const $=(s,r=document)=>r.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -108,10 +108,10 @@ function commit(){render();clearTimeout(commit.t);commit.t=setTimeout(save,600)}
 function render(){
   const f=followUps().filter(j=>j.followup<=today()).length;
   $("#app").innerHTML=`<header><h1>Job Application Command Center</h1>
-  <nav>${[["board","Pipeline"],["profile","CV & profile"],["insights","Insights"+(f?` (${f})`:"")]].map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}">${l}</a>`).join("")}</nav>
+  <nav>${[["board","Pipeline"],["inbox","Inbox"+(S.inbox.filter(x=>x.status==="new").length?` (${S.inbox.filter(x=>x.status==="new").length})`:"")],["profile","CV & profile"],["insights","Insights"+(f?` (${f})`:"")]].map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}">${l}</a>`).join("")}</nav>
   <button class="pri" id="add">+ Add job</button></header><main id="main"></main><div id="dlg"></div>`;
   $("#add").onclick=()=>{open={id:uid(),company:"",role:"",url:"",status:"Wishlist",deadline:"",followup:"",jd:"",notes:"",added:today(),updated:today(),ai:"",isNew:true};dialog()};
-  ({board:board,profile:profile,insights:insights})[view]();
+  ({board:board,inbox:inbox,profile:profile,insights:insights})[view]();
   if(open)dialog();
 }
 function board(){
@@ -171,10 +171,31 @@ function tailor(j){
   $("#aiout").textContent=j.ai||"";
   $("#aij").onclick=async()=>{const b=$("#aij");b.disabled=true;b.textContent="Writing...";try{const x=await cap.sample(`You are a career coach. Using ONLY facts in the CV (never invent experience), tailor it to the job. Output plain text with these headings: Summary (3 lines), Reworded bullets (5, each rewritten from a real CV bullet, mirroring job wording), Cover letter opener (4 sentences), Gaps to address honestly.\n\nJOB: ${j.role} at ${j.company}\n${j.jd}\n\nCV:\n${S.profile.cv}`,{modelTier:"default",onText:({text})=>{$("#aiout").hidden=false;$("#aiout").textContent=text}});j.ai=x.text;const i=S.jobs.findIndex(y=>y.id===j.id);if(i>=0){S.jobs[i].ai=j.ai;clearTimeout(commit.t);commit.t=setTimeout(save,300)}}catch(e){toast("Claude failed: "+(e.message||e.code))}b.disabled=false;b.textContent="Ask Claude for tailored text"}
 }
-function route(){const h=location.hash.slice(1);view=["board","profile","insights"].includes(h)?h:"board";render()}
+function inbox(){
+  const L=S.inbox,n=L.filter(x=>x.status==="new").length;
+  $("#main").innerHTML=`<div class="grid2"><div class="panel"><h3 style="margin-top:0">Add a link</h3><label>URL (https)</label><input id="in-url" placeholder="https://..."><label>What is it? (optional)</label><input id="in-note" placeholder="e.g. job post, company page"><div class="row" style="margin-top:10px"><button class="pri" id="in-link">Add link</button></div>
+  <h3>Add a file</h3><p class="meta">PDF, .txt, .md, .csv or .json. Word files are not supported: save as PDF first.</p><input type="file" id="in-file" accept=".pdf,.txt,.md,.csv,.json">
+  <h3>Or paste text</h3><textarea id="in-text" style="min-height:90px" placeholder="Job post, recruiter email, notes"></textarea><button id="in-addtext" style="margin-top:8px">Add text</button></div>
+  <div class="panel"><h3 style="margin-top:0">Inbox (${n} waiting)</h3><p class="meta">Links and PDFs are read by Claude in the chat: tell Claude "process my inbox". Text items can be organized right here.</p>${L.length?L.map(x=>`<div class="card" style="cursor:default" data-id="${x.id}"><div class="row" style="justify-content:space-between"><b>${esc(x.title||x.url||"Untitled")}</b><span class="pill ${x.status==="new"?"warn":"ok"}">${x.status==="new"?"Waiting":"Organized"}</span></div><div class="meta">${esc(x.kind)} · ${esc(x.added)}${x.note?" · "+esc(x.note):""}</div>${x.url&&/^https:\/\//.test(x.url)?`<div class="meta"><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url)}</a></div>`:""}${x.assetId?`<div class="meta"><a href="/_blob/${esc(x.assetId)}" target="_blank" rel="noopener">Open file</a></div>`:""}${x.summary?`<div class="ai" data-s></div>`:""}<div class="row" style="margin-top:8px">${x.text&&cap.sample?'<button data-a="org">Organize here</button>':""}${x.text&&x.org&&x.org.role&&!x.jobId?'<button data-a="job">Create job</button>':""}${x.text&&x.org&&x.org.kind==="cv"?'<button data-a="cv">Use as CV</button>':""}<button class="link" data-a="del" style="color:var(--bad)">Delete</button></div></div>`).join(""):'<div class="empty">Nothing here yet.</div>'}</div></div>`;
+  const add=o=>{S.inbox.unshift({id:uid(),kind:"text",title:"",url:"",assetId:"",text:"",note:$("#in-note").value,status:"new",summary:"",added:today(),...o});commit()};
+  $("#in-link").onclick=()=>{const u=$("#in-url").value.trim();if(!/^https:\/\//.test(u))return toast("Enter a link starting with https://");add({kind:"link",url:u,title:u})};
+  $("#in-addtext").onclick=()=>{const t=$("#in-text").value.trim();if(!t)return;add({kind:"text",text:t.slice(0,40000),title:t.split("\n")[0].slice(0,80)})};
+  $("#in-file").onchange=async e=>{const f=e.target.files[0];if(!f)return;
+    try{if(/\.pdf$/i.test(f.name)){if(!cap.assets)return toast("PDF upload needs editor access.");toast("Uploading...");const a=await cap.assets.upload(f);add({kind:"pdf",assetId:a.id,title:f.name})}
+    else if(/\.(txt|md|csv|json)$/i.test(f.name))add({kind:"file",text:(await f.text()).slice(0,40000),title:f.name});
+    else toast("Unsupported file type.")}catch(x){toast("Upload failed: "+(x.message||x.code))}};
+  document.querySelectorAll("[data-s]").forEach(d=>d.textContent=L.find(x=>x.id===d.closest(".card").dataset.id).summary);
+  document.querySelectorAll("[data-a]").forEach(b=>b.onclick=async()=>{const x=L.find(y=>y.id===b.closest(".card").dataset.id),a=b.dataset.a;
+    if(a==="del"){if(b.dataset.c!=="1"){b.dataset.c="1";b.textContent="Click again to delete";return}S.inbox=L.filter(y=>y!==x);return commit()}
+    if(a==="cv"){if(b.dataset.c!=="1"){b.dataset.c="1";b.textContent="Replace CV? Click again";return}S.profile.cv=x.text;return commit()}
+    if(a==="job"){S.jobs.push({id:uid(),company:x.org.company||"",role:x.org.role||"",url:/^https:\/\//.test(x.url)?x.url:"",status:"Wishlist",deadline:x.org.deadline||"",followup:"",jd:x.text,notes:"From inbox",added:today(),updated:today(),ai:""});x.jobId=1;return commit()}
+    b.disabled=true;b.textContent="Reading...";
+    try{const r=await cap.sample.json(`Classify this document. Reply as JSON: {"kind":"job_post"|"cv"|"email"|"other","company":string,"role":string,"deadline":"YYYY-MM-DD or empty","summary":"2 sentences"}. Use empty strings when unknown; never guess.\n\n${x.text.slice(0,20000)}`,{modelTier:"default"});x.org=r;x.summary=String(r.summary||"");x.status="organized";commit()}catch(e){toast("Failed: "+(e.message||e.code));b.disabled=false;b.textContent="Organize here"}});
+}
+function route(){const h=location.hash.slice(1);view=["board","inbox","profile","insights"].includes(h)?h:"board";render()}
 addEventListener("hashchange",route);
 route();
-(async()=>{try{cap.artifact=await claude.use("artifact")}catch{}try{cap.sample=await claude.use("sample")}catch{}if(cap.sample||cap.artifact)render()})();
+(async()=>{try{cap.artifact=await claude.use("artifact")}catch{}try{cap.sample=await claude.use("sample")}catch{}try{cap.assets=await claude.use("assets")}catch{}if(cap.sample||cap.artifact)render()})();
 </script>
 </body>
 </html>
