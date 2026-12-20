@@ -45,6 +45,7 @@ label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 ul{padding-left:20px;margin:6px 0}
 .ai{white-space:pre-wrap;background:var(--accbg);border-radius:10px;padding:12px;margin-top:10px}
 .empty{color:var(--mute);padding:8px}
+.sheet{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--card);max-height:75vh}table{border-collapse:collapse;min-width:1150px;width:100%}th,td{border-bottom:1px solid var(--line);padding:10px;vertical-align:top;text-align:left;font-size:13.5px;white-space:pre-wrap}th{position:sticky;top:0;background:var(--card);z-index:2;white-space:nowrap}th[data-k]{cursor:pointer}td:first-child,th:first-child{position:sticky;left:0;background:var(--card);min-width:190px;z-index:1}th:first-child{z-index:3}td:nth-child(3),td:nth-child(4),td:nth-child(5),td:nth-child(6){min-width:230px}
 @media(max-width:700px){.board{grid-template-columns:repeat(6,80vw)}main{padding:12px}}
 </style>
 </head>
@@ -108,10 +109,10 @@ function commit(){render();clearTimeout(commit.t);commit.t=setTimeout(save,600)}
 function render(){
   const f=followUps().filter(j=>j.followup<=today()).length;
   $("#app").innerHTML=`<header><h1>Job Application Command Center</h1>
-  <nav>${[["board","Pipeline"],["inbox","Inbox"+(S.inbox.filter(x=>x.status==="new").length?` (${S.inbox.filter(x=>x.status==="new").length})`:"")],["profile","CV & profile"],["insights","Insights"+(f?` (${f})`:"")]].map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}">${l}</a>`).join("")}</nav>
+  <nav>${[["board","Pipeline"],["snapshot","Snapshot"],["inbox","Inbox"+(S.inbox.filter(x=>x.status==="new").length?` (${S.inbox.filter(x=>x.status==="new").length})`:"")],["profile","CV & profile"],["insights","Insights"+(f?` (${f})`:"")]].map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}">${l}</a>`).join("")}</nav>
   <button class="pri" id="add">+ Add job</button></header><main id="main"></main><div id="dlg"></div>`;
   $("#add").onclick=()=>{open={id:uid(),company:"",role:"",url:"",status:"Wishlist",deadline:"",followup:"",jd:"",notes:"",added:today(),updated:today(),ai:"",isNew:true};dialog()};
-  ({board:board,inbox:inbox,profile:profile,insights:insights})[view]();
+  ({board:board,inbox:inbox,snapshot:snapshot,profile:profile,insights:insights})[view]();
   if(open)dialog();
 }
 function board(){
@@ -192,7 +193,23 @@ function inbox(){
     b.disabled=true;b.textContent="Reading...";
     try{const r=await cap.sample.json(`Classify this document. Reply as JSON: {"kind":"job_post"|"cv"|"email"|"other","company":string,"role":string,"deadline":"YYYY-MM-DD or empty","summary":"2 sentences"}. Use empty strings when unknown; never guess.\n\n${x.text.slice(0,20000)}`,{modelTier:"default"});x.org=r;x.summary=String(r.summary||"");x.status="organized";commit()}catch(e){toast("Failed: "+(e.message||e.code));b.disabled=false;b.textContent="Organize here"}});
 }
-function route(){const h=location.hash.slice(1);view=["board","inbox","profile","insights"].includes(h)?h:"board";render()}
+let snapSort="deadline",snapFilter="";
+function snapshot(){
+  const sc=j=>(fit(j)||{score:-1}).score,dl=j=>j.deadline||"9999";
+  const js=S.jobs.filter(j=>!snapFilter||j.status===snapFilter).sort((a,b)=>snapSort==="fit"?sc(b)-sc(a):snapSort==="company"?a.company.localeCompare(b.company):dl(a).localeCompare(dl(b)));
+  const left=j=>{if(!j.deadline)return["No deadline",""];const d=days(today(),j.deadline);return[j.deadline,d<0?"Passed":d+" days left",d<7?"bad":d<14?"warn":"ok"]};
+  const H=[["role","Job"],["deadline","Deadline"],[0,"Summary"],[0,"Key requirements"],["fit","To match your profile"],[0,"How to apply"],["fit","Fit"]];
+  $("#main").innerHTML=`<div class="row" style="margin-bottom:12px"><select id="sn-f" style="width:auto"><option value="">All statuses</option>${STAGES.map(s=>`<option ${s===snapFilter?"selected":""}>${s}</option>`).join("")}</select><span class="meta">Click Job, Deadline or Fit to sort.</span><button id="sn-copy" style="margin-left:auto">Copy for Excel / Sheets</button></div>
+  <div class="sheet"><table><thead><tr>${H.map(([k,l])=>`<th ${k?`data-k="${k==="role"?"company":k}"`:""}>${l}${k&&(k==="role"?"company":k)===snapSort?" ▲":""}</th>`).join("")}</tr></thead><tbody>${js.map(j=>{const r=fit(j),s=j.snap||{},[d,t,c]=left(j);return`<tr data-id="${j.id}"><td><b class="open" style="cursor:pointer;color:var(--acc)" data-t="r"></b><div class="meta" data-t="c"></div><span class="pill">${esc(j.status)}</span></td><td><b>${esc(d)}</b><div><span class="pill ${c||""}">${esc(t)}</span></div></td><td data-t="s"></td><td data-t="q"></td><td><div data-t="m"></div><div data-t="g" style="margin-top:6px;color:var(--warn)"></div>${r&&r.miss.length?`<div class="meta" style="margin-top:6px">Keywords to add: ${esc(r.miss.slice(0,6).join(", "))}</div>`:""}</td><td data-t="a"></td><td>${r?`<span class="pill ${r.score>=70?"ok":r.score>=45?"warn":"bad"}">${r.score}%</span>`:"-"}${j.jd&&cap.sample?`<div><button class="link" data-fill="1">${j.snap?"Refresh":"Fill with Claude"}</button></div>`:""}</td></tr>`}).join("")||'<tr><td colspan="7" class="empty">No jobs yet. Add one or use the Inbox.</td></tr>'}</tbody></table></div>`;
+  $("#main").querySelectorAll("tr[data-id]").forEach(tr=>{const j=S.jobs.find(x=>x.id===tr.dataset.id),s=j.snap||{};const set=(k,v)=>tr.querySelector(`[data-t=${k}]`).textContent=v||"";
+    set("r",j.role||"Untitled");set("c",j.company);set("s",s.summary||(j.jd?"Not summarised yet.":"Add the job description."));set("q",s.reqs);set("m",s.match?"Strengths: "+s.match:"");set("g",s.gaps?"Gaps: "+s.gaps:"");set("a",s.apply);
+    tr.querySelector(".open").onclick=()=>{open={...j};dialog()};
+    const fb=tr.querySelector("[data-fill]");if(fb)fb.onclick=async()=>{fb.disabled=true;fb.textContent="Reading...";try{const r=await cap.sample.json(`Summarise this job for an applicant. Use ONLY facts in the job text and the CV; never invent. Reply as JSON with string fields: summary (2 sentences), reqs (education, years of experience, key skills, one line each, separated by newlines), match (strengths from the CV that match, short), gaps (honest gaps to address, short), apply (how to apply, documents needed, contact, deadline).\n\nJOB: ${j.role} at ${j.company}\n${j.jd.slice(0,12000)}\n\nCV:\n${S.profile.cv.slice(0,12000)}`,{modelTier:"default"});j.snap={summary:String(r.summary||""),reqs:String(r.reqs||""),match:String(r.match||""),gaps:String(r.gaps||""),apply:String(r.apply||"")};commit()}catch(e){toast("Failed: "+(e.message||e.code));fb.disabled=false;fb.textContent="Fill with Claude"}}});
+  $("#sn-f").onchange=e=>{snapFilter=e.target.value;snapshot()};
+  $("#main").querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{snapSort=th.dataset.k;snapshot()});
+  $("#sn-copy").onclick=async()=>{const q=v=>String(v??"").replace(/[\t\r\n]+/g," ").trim();const rows=[["Job","Company","Status","Deadline","Summary","Requirements","Matching strengths","Gaps","How to apply","Fit %"],...js.map(j=>{const s=j.snap||{},r=fit(j);return[j.role,j.company,j.status,j.deadline,s.summary,s.reqs,s.match,s.gaps,s.apply,r?r.score:""]})].map(r=>r.map(q).join("\t")).join("\n");try{await navigator.clipboard.writeText(rows);toast("Copied. Paste into Excel or Google Sheets.")}catch{toast("Copy blocked by the browser")}};
+}
+function route(){const h=location.hash.slice(1);view=["board","snapshot","inbox","profile","insights"].includes(h)?h:"board";render()}
 addEventListener("hashchange",route);
 route();
 (async()=>{try{cap.artifact=await claude.use("artifact")}catch{}try{cap.sample=await claude.use("sample")}catch{}try{cap.assets=await claude.use("assets")}catch{}if(cap.sample||cap.artifact)render()})();
