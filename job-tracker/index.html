@@ -102,7 +102,7 @@ async function save(){
   if(!cap.artifact){toast("Read-only view: changes are not saved.");return}
   try{await cap.artifact.publish(serialize())}catch(e){if(e&&e.code!=="conflict")toast("Could not save: "+(e.message||e.code))}
 }
-function toast(m){const d=document.createElement("div");d.textContent=m;d.style.cssText="position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;z-index:9";document.body.append(d);setTimeout(()=>d.remove(),3000)}
+function toast(m,k){const d=document.createElement("div");d.textContent=m;d.style.cssText="position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;z-index:9";document.body.append(d);if(!k)setTimeout(()=>d.remove(),3000);return d}
 function commit(){render();clearTimeout(commit.t);commit.t=setTimeout(save,600)}
 
 /* ---------- render ---------- */
@@ -182,7 +182,7 @@ function inbox(){
   $("#in-link").onclick=()=>{const u=$("#in-url").value.trim();if(!/^https:\/\//.test(u))return toast("Enter a link starting with https://");add({kind:"link",url:u,title:u})};
   $("#in-addtext").onclick=()=>{const t=$("#in-text").value.trim();if(!t)return;add({kind:"text",text:t.slice(0,40000),title:t.split("\n")[0].slice(0,80)})};
   $("#in-file").onchange=async e=>{const f=e.target.files[0];if(!f)return;
-    try{if(/\.pdf$/i.test(f.name)){if(!cap.assets)return toast("PDF upload needs editor access.");toast("Uploading...");const a=await cap.assets.upload(f);add({kind:"pdf",assetId:a.id,title:f.name})}
+    try{if(/\.pdf$/i.test(f.name)){if(!cap.assets)return toast("PDF upload needs editor access.");const t=toast("Uploading...",1);const a=await Promise.race([cap.assets.upload(f),new Promise((_,r)=>setTimeout(()=>r(new Error("timed out after 60 seconds")),6e4))]).finally(()=>t.remove());add({kind:"pdf",assetId:a.id,title:f.name})}
     else if(/\.(txt|md|csv|json)$/i.test(f.name))add({kind:"file",text:(await f.text()).slice(0,40000),title:f.name});
     else toast("Unsupported file type.")}catch(x){toast("Upload failed: "+(x.message||x.code))}};
   document.querySelectorAll("[data-s]").forEach(d=>d.textContent=L.find(x=>x.id===d.closest(".card").dataset.id).summary);
