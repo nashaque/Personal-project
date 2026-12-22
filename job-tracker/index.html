@@ -94,7 +94,7 @@ function followUps(){return S.jobs.filter(j=>j.followup&&!["Offer","Closed","Wis
 /* ---------- persistence ---------- */
 function serialize(){
   const c=document.documentElement.cloneNode(true);
-  $("#app",c).innerHTML="";
+  $("#app",c).innerHTML="";c.querySelectorAll("body>div:not(#app)").forEach(e=>e.remove());
   $("#state",c).textContent=JSON.stringify(S).replace(/</g,"\\u003c");
   return "<!DOCTYPE html>\n"+c.outerHTML;
 }
