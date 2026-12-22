@@ -109,10 +109,10 @@ function commit(){render();clearTimeout(commit.t);commit.t=setTimeout(save,600)}
 function render(){
   const f=followUps().filter(j=>j.followup<=today()).length;
   $("#app").innerHTML=`<header><h1>Job Application Command Center</h1>
-  <nav>${[["board","Pipeline"],["snapshot","Snapshot"],["inbox","Inbox"+(S.inbox.filter(x=>x.status==="new").length?` (${S.inbox.filter(x=>x.status==="new").length})`:"")],["profile","CV & profile"],["insights","Insights"+(f?` (${f})`:"")]].map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}">${l}</a>`).join("")}</nav>
+  <nav>${[["board","Pipeline"],["found",foundLabel()],["snapshot","Snapshot"],["inbox","Inbox"+(S.inbox.filter(x=>x.status==="new").length?` (${S.inbox.filter(x=>x.status==="new").length})`:"")],["profile","CV & profile"],["insights","Insights"+(f?` (${f})`:"")]].map(([k,l])=>`<a href="#${k}" class="${view===k?"on":""}">${l}</a>`).join("")}</nav>
   <button class="pri" id="add">+ Add job</button></header><main id="main"></main><div id="dlg"></div>`;
   $("#add").onclick=()=>{open={id:uid(),company:"",role:"",url:"",status:"Wishlist",deadline:"",followup:"",jd:"",notes:"",added:today(),updated:today(),ai:"",isNew:true};dialog()};
-  ({board:board,inbox:inbox,snapshot:snapshot,profile:profile,insights:insights})[view]();
+  ({board:board,inbox:inbox,found:found,snapshot:snapshot,profile:profile,insights:insights})[view]();
   if(open)dialog();
 }
 function board(){
@@ -209,10 +209,40 @@ function snapshot(){
   $("#main").querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{snapSort=th.dataset.k;snapshot()});
   $("#sn-copy").onclick=async()=>{const q=v=>String(v??"").replace(/[\t\r\n]+/g," ").trim();const rows=[["Job","Company","Status","Deadline","Summary","Requirements","Matching strengths","Gaps","How to apply","Fit %"],...js.map(j=>{const s=j.snap||{},r=fit(j);return[j.role,j.company,j.status,j.deadline,s.summary,s.reqs,s.match,s.gaps,s.apply,r?r.score:""]})].map(r=>r.map(q).join("\t")).join("\n");try{await navigator.clipboard.writeText(rows);toast("Copied. Paste into Excel or Google Sheets.")}catch{toast("Copy blocked by the browser")}};
 }
-function route(){const h=location.hash.slice(1);view=["board","snapshot","inbox","profile","insights"].includes(h)?h:"board";render()}
+const F={items:null,settings:undefined,run:null,err:""};
+const newFound=()=>(F.items||[]).filter(x=>x.status==="new"&&!(x.deadline&&x.deadline<today()));
+const foundLabel=()=>"Found jobs"+(newFound().length?` (${newFound().length})`:"");
+function watchFound(db){
+  const bad=e=>{F.err=e.message||e.code||"error";refreshFound()};
+  db.collection("found").onSnapshot(s=>{F.items=s.docs.map(d=>({...d.data(),id:d.id}));refreshFound()},bad);
+  db.doc("settings/search").onSnapshot(s=>{F.settings=s.exists?s.data():null;refreshFound()},bad);
+  db.doc("runs/last").onSnapshot(s=>{F.run=s.exists?s.data():null;refreshFound()},bad);
+}
+function refreshFound(){
+  const a=$('nav a[href="#found"]');if(a)a.textContent=foundLabel();
+  if(view==="found"&&!open&&!$("#main").contains(document.activeElement?.closest("input,textarea")))found();
+}
+function found(){
+  const list=newFound().sort((a,b)=>(b.score||0)-(a.score||0)||(a.deadline||"9999").localeCompare(b.deadline||"9999"));
+  const st=F.settings||{},run=F.run;
+  const box=(k,l)=>`<label>${l}</label><textarea id="st-${k}" style="min-height:60px">${esc([].concat(st[k]||[]).join(", "))}</textarea>`;
+  const note=F.err?"Could not load: "+F.err:!cap.db?"Saved search results are not available in this view.":F.items===null?"Loading...":"No new matches. The search runs on a schedule and adds them here.";
+  $("#main").innerHTML=`<div class="panel"><b>Last search:</b> ${run?`${esc(String(run.at||"").slice(0,16).replace("T"," "))} UTC, ${esc(run.added)} new`:"not run yet"}${run&&run.sites?`<div class="meta">${[].concat(run.sites).map(s=>`${esc(s.site)}: ${esc(s.status)}`).join(" · ")}</div>`:""}</div>
+  ${list.length?list.map(x=>`<div class="panel" data-id="${esc(x.id)}"><div class="row" style="justify-content:space-between"><b>${esc(x.title)}</b><span class="pill ${x.score>=70?"ok":x.score>=45?"warn":"bad"}">Match ${esc(x.score||0)}%</span></div>
+    <div class="meta">${esc(x.org)} · ${esc(x.location)} · ${x.deadline?"Deadline "+esc(x.deadline):"No deadline listed"} · ${esc(x.source)}</div><p>${esc(x.summary)}</p>
+    ${x.gaps?`<div class="meta" style="color:var(--warn)">Gaps: ${esc(x.gaps)}</div>`:""}<div class="meta">Matched: ${esc([].concat(x.matched||[]).join(", "))}</div>
+    <div class="row" style="margin-top:8px"><button class="pri" data-a="add">Add to pipeline</button><button data-a="no">Dismiss</button>${/^https:\/\//.test(x.url)?`<a href="${esc(x.url)}" target="_blank" rel="noopener">Open posting</a>`:""}</div></div>`).join(""):`<div class="panel empty">${esc(note)}</div>`}
+  <div class="panel"><h3 style="margin-top:0">Search settings</h3><p class="meta">Separate entries with commas. The next scheduled search uses these.</p>${box("keywords","Keywords")}${box("locations","Locations")}${box("exclude","Skip postings containing")}${box("sites","Sites")}<button id="st-save" style="margin-top:8px" ${cap.db&&F.settings!==undefined?"":"disabled"}>Save settings</button></div>`;
+  $("#main").querySelectorAll("[data-a]").forEach(b=>b.onclick=async()=>{const x=F.items.find(y=>y.id===b.closest("[data-id]").dataset.id);if(!x)return;b.disabled=true;
+    const add=b.dataset.a==="add";
+    try{await cap.db.doc("found/"+x.id).update({status:add?"saved":"dismissed"})}catch(e){b.disabled=false;return toast("Could not save: "+(e.message||e.code))}
+    if(add&&!S.jobs.some(j=>j.id===x.id)){S.jobs.push({id:x.id,company:x.org||"",role:x.title||"",url:x.url||"",status:"Wishlist",deadline:x.deadline||"",followup:"",jd:x.jd||[x.summary,x.reqs].join("\n"),notes:"Found by scheduled search ("+(x.source||"")+")",added:today(),updated:today(),ai:"",snap:{summary:x.summary||"",reqs:x.reqs||"",match:x.match||"",gaps:x.gaps||"",apply:x.apply||""}});commit()}});
+  $("#st-save").onclick=async()=>{const v=k=>$("#st-"+k).value.split(",").map(s=>s.trim()).filter(Boolean);try{await cap.db.doc("settings/search").set({...F.settings,keywords:v("keywords"),locations:v("locations"),exclude:v("exclude"),sites:v("sites")});toast("Settings saved")}catch(e){toast("Could not save: "+(e.message||e.code))}};
+}
+function route(){const h=location.hash.slice(1);view=["board","found","snapshot","inbox","profile","insights"].includes(h)?h:"board";render()}
 addEventListener("hashchange",route);
 route();
-(async()=>{try{cap.artifact=await claude.use("artifact")}catch{}try{cap.sample=await claude.use("sample")}catch{}try{cap.assets=await claude.use("assets")}catch{}if(cap.sample||cap.artifact)render()})();
+(async()=>{try{cap.artifact=await claude.use("artifact")}catch{}try{cap.sample=await claude.use("sample")}catch{}try{cap.assets=await claude.use("assets")}catch{}try{cap.db=await claude.use("db");if(cap.db){watchFound(cap.db);render()}}catch{}if(cap.sample||cap.artifact)render()})();
 </script>
 </body>
 </html>
